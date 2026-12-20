@@ -28,6 +28,9 @@ of this call.
 from __future__ import annotations
 import json
 import re
+import math
+from collections import Counter, defaultdict
+from cs329z_hw1.tokenizer import tokenize
 
 from typing import Any, Callable, Optional
 
@@ -191,28 +194,79 @@ def run_bm25_build(docs: list[str]) -> Any:
     back to ``run_bm25_search``. The index over the archive must build in
     under 15 seconds.
     """
-    raise NotImplementedError
+    postings = defaultdict(list)
+    doc_lengths = []
+
+    for doc_id, doc in enumerate(docs):
+        tokens = tokenize(doc)
+        doc_lengths.append(len(tokens))
+        for term, frequency in Counter(tokens).items():
+            postings[term].append((doc_id, frequency))
+
+    n_docs = len(docs)
+    avgdl = sum(doc_lengths) / n_docs if n_docs else 0.0
+
+    return {
+        "postings": dict(postings),
+        "doc_lengths": doc_lengths,
+        "n_docs": n_docs,
+        "avgdl": avgdl,
+    }
 
 
 def run_bm25_search(index: Any, query: str, k: int) -> list[tuple[int, float]]:
-    """Problem (bm25).
+    """Return the top-k matching documents ranked by BM25."""
 
-    Return the top-k ``(doc_id, score)`` pairs for ``query`` as
-    ``(int, float)`` tuples, best first, ties broken by lower doc_id (the
-    document's position in the ``docs`` list given to ``run_bm25_build``).
+    if k <= 0 or index["n_docs"] == 0:
+        return []
 
-    Rules the tests check:
-    * Scores follow the handout's formula (k1 = 1.5, b = 0.75, Lucene IDF)
-      to within 1e-6. The query is tokenized like the documents, and a term
-      repeated in the query counts once.
-    * A document that shares no term with the query is never returned, so
-      the list may be shorter than k. A query with no tokens, or whose terms
-      occur in no document, returns [].
-    * A search reads only the index entries of the query's terms: 20 ms per
-      query on average over the archive, and 2 ms for a term that occurs in
-      3 of 200,000 documents.
-    """
-    raise NotImplementedError
+    query_terms = sorted(set(tokenize(query)))
+
+    if not query_terms or index["avgdl"] == 0:
+        return []
+
+    k1 = 1.5
+    b = 0.75
+
+    n_docs = index["n_docs"]
+    avgdl = index["avgdl"]
+    doc_lengths = index["doc_lengths"]
+    postings = index["postings"]
+
+    scores = defaultdict(float)
+
+    for term in query_terms:
+        matches = postings.get(term, [])
+
+        if not matches:
+            continue
+
+        df = len(matches)
+
+        idf = math.log(
+            1 + (n_docs - df + 0.5) / (df + 0.5)
+        )
+
+        for doc_id, tf in matches:
+            dl = doc_lengths[doc_id]
+
+            numerator = tf * (k1 + 1)
+
+            denominator = tf + k1 * (
+                1 - b + b * dl / avgdl
+            )
+
+            scores[doc_id] += (
+                idf * numerator / denominator
+            )
+
+    ranked = sorted(
+        scores.items(),
+        key=lambda item: (-item[1], item[0])
+    )
+
+    return ranked[:k]
+
 
 
 def run_email_qa(
