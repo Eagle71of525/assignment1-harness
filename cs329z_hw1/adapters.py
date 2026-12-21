@@ -530,7 +530,30 @@ def run_render_tools(schemas: list[dict]) -> str:
     this text, the model must write a correct call for at least 18 of the 20
     requests in tests/fixtures/agent_protocol_requests.json.
     """
-    raise NotImplementedError
+    instructions = (
+        "You have access to the tools listed below.\n\n"
+        "TOOL CALLING RULES:\n"
+        "1. Call no more than one tool per response.\n"
+        "2. Use the exact registered tool name.\n"
+        "3. Supply arguments matching the tool's JSON schema.\n"
+        "4. Preserve the required JSON data types.\n"
+        "5. Do not invent tools or arguments.\n"
+        "6. If a tool is needed, use this exact format:\n\n"
+        "<tool_call>\n"
+        '{"name": "tool_name", "args": {"parameter": "value"}}\n'
+        "</tool_call>\n\n"
+        "Do not put the tool call inside Markdown code fences.\n"
+        "You may include a brief explanation before the tool call.\n"
+        "Wait for the tool result before making another call.\n"
+        "If no tool is needed, respond with plain text.\n\n"
+        "AVAILABLE TOOLS:\n"
+    )
+
+    return instructions + json.dumps(
+        schemas,
+        indent=2,
+        ensure_ascii=False,
+    )
 
 
 def run_parse_response(text: str) -> ParsedResponse:
@@ -550,7 +573,71 @@ def run_parse_response(text: str) -> ParsedResponse:
       is exactly the original call, never a different one. If the cut is
       inside the arguments, ``tool_call`` is None and ``error`` is set.
     """
-    raise NotImplementedError
+    opening = "<tool_call>"
+    closing = "</tool_call>"
+
+    start = text.find(opening)
+
+    # No tool call means this is an ordinary response.
+    if start == -1:
+        return ParsedResponse(
+            text=text.strip(),
+            tool_call=None,
+            error=None,
+        )
+
+    try:
+        payload_start = start + len(opening)
+
+        remaining = text[payload_start:].lstrip()
+
+        # Decode JSON without confusing markers inside arguments
+        # with the actual end of the tool call.
+        decoder = json.JSONDecoder()
+        payload, end = decoder.raw_decode(remaining)
+
+        trailing = remaining[end:].lstrip()
+
+        if not trailing.startswith(closing):
+            raise ValueError("Missing closing tool-call marker.")
+
+        trailing = trailing[len(closing):]
+
+        # Reject responses containing multiple tool calls.
+        if opening in trailing or closing in trailing:
+            raise ValueError("Multiple tool calls are not allowed.")
+
+        if not isinstance(payload, dict):
+            raise ValueError("Tool call must be a JSON object.")
+
+        name = payload.get("name")
+        args = payload.get("args")
+
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Invalid tool name.")
+
+        if not isinstance(args, dict):
+            raise ValueError("Tool arguments must be an object.")
+
+        assistant_text = (
+            text[:start] + trailing
+        ).strip()
+
+        return ParsedResponse(
+            text=assistant_text,
+            tool_call=ToolCall(
+                name=name,
+                args=args,
+            ),
+            error=None,
+        )
+
+    except Exception as exc:
+        return ParsedResponse(
+            text=text[:start].strip(),
+            tool_call=None,
+            error=f"Malformed tool call: {exc}",
+        )
 
 
 def run_format_tool_call(text: str, call: ToolCall) -> str:
@@ -569,7 +656,26 @@ def run_format_tool_call(text: str, call: ToolCall) -> str:
       complete call in your own format.
     * ``call`` is not modified.
     """
-    raise NotImplementedError
+    payload = {
+        "name": call.name,
+        "args": call.args,
+    }
+
+    serialized = json.dumps(
+        payload,
+        ensure_ascii=False,
+    )
+
+    formatted_call = (
+        "<tool_call>\n"
+        + serialized
+        + "\n</tool_call>"
+    )
+
+    if text.strip():
+        return text.strip() + "\n\n" + formatted_call
+
+    return formatted_call
 
 
 def run_agent_session(
