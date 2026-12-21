@@ -31,6 +31,8 @@ import re
 import math
 from collections import Counter, defaultdict
 from cs329z_hw1.tokenizer import tokenize
+import jsonschema
+from cs329z_hw1.types import ToolResult
 
 from typing import Any, Callable, Optional
 
@@ -443,7 +445,80 @@ def run_tool_registry(tools: list[ToolSpec]) -> Any:
       ``fn(**args)``: status "ok", ``content == str(return value)``.
     * The registry keeps working after any of these outcomes.
     """
-    raise NotImplementedError
+    class ToolRegistry:
+
+        def __init__(self, registered_tools):
+            self.tools = {
+                tool.name: tool
+                for tool in registered_tools
+            }
+
+        def schemas(self) -> list[dict]:
+            return [
+                {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters,
+                }
+                for tool in self.tools.values()
+            ]
+
+        def validate(
+            self, name: str, args: dict
+        ) -> ToolResult | None:
+
+            # Check whether the requested tool exists.
+            if name not in self.tools:
+                return ToolResult(
+                    status="unknown_tool",
+                    content=f"Unknown tool: {name}",
+                )
+
+            tool = self.tools[name]
+
+            # Validate the arguments against the tool's schema.
+            try:
+                jsonschema.validate(
+                    instance=args,
+                    schema=tool.parameters,
+                )
+
+            except Exception as exc:
+                return ToolResult(
+                    status="invalid_args",
+                    content=f"Invalid arguments: {exc}",
+                )
+
+            return None
+
+        def execute(
+            self, name: str, args: dict
+        ) -> ToolResult:
+
+            # Validate before executing anything.
+            validation = self.validate(name, args)
+
+            if validation is not None:
+                return validation
+
+            tool = self.tools[name]
+
+            # Execute the registered function.
+            try:
+                result = tool.fn(**args)
+
+                return ToolResult(
+                    status="ok",
+                    content=str(result),
+                )
+
+            except Exception as exc:
+                return ToolResult(
+                    status="tool_error",
+                    content=str(exc),
+                )
+
+    return ToolRegistry(tools)
 
 
 def run_render_tools(schemas: list[dict]) -> str:
